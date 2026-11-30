@@ -1,0 +1,582 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  Volume2,
+  VolumeX,
+  Sun,
+  Moon,
+  Share2,
+  RotateCcw,
+  Wifi,
+  WifiOff,
+  Play,
+  Users,
+  Bike,
+  User,
+  Check,
+  Sparkles
+} from 'lucide-react';
+import { DEMO_SCENARIOS } from '../shared/shortcuts.js';
+import PinnedContextBar from './components/PinnedContextBar.jsx';
+import ConversationFeed from './components/ConversationFeed.jsx';
+import VoicePanel from './components/VoicePanel.jsx';
+import ConfirmationBanner from './components/ConfirmationBanner.jsx';
+import { speakText, stopSpeaking } from './utils/speech.js';
+
+function getInitialParams() {
+  const params = new URLSearchParams(window.location.search);
+  const room = (params.get('room') || '4021').toUpperCase();
+  const roleParam = params.get('role');
+  const viewMode =
+    roleParam === 'rider' || roleParam === 'customer' ? roleParam : 'bridge';
+  return { room, viewMode };
+}
+
+export default function App() {
+  const init = getInitialParams();
+  const [roomCode, setRoomCode] = useState(init.room);
+  const [viewMode, setViewMode] = useState(init.viewMode); // 'bridge' | 'rider' | 'customer'
+  const [session, setSession] = useState({
+    code: init.room,
+    orderMask: `ORD-${init.room}`,
+    riderMask: 'Partner #R21',
+    customerMask: 'Customer #C40',
+    riderLang: 'hi',
+    customerLang: 'kn',
+    context: { gates: [], towers: [], flats: [], floors: [], otps: [], landmarks: [] },
+    messages: [],
+    connectedCount: 1
+  });
+
+  const [autoSpeak, setAutoSpeak] = useState(true);
+  const [highContrast, setHighContrast] = useState(false);
+  const [isOnline, setIsOnline] = useState(navigator.onLine);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState(null);
+  const [speakingMessageId, setSpeakingMessageId] = useState(null);
+  const [otherSpeaking, setOtherSpeaking] = useState({ rider: false, customer: false });
+  const [toast, setToast] = useState(null);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [demoRunning, setDemoRunning] = useState(false);
+
+  const wsRef = useRef(null);
+  const lastSpokenMsgIdRef = useRef(null);
+  const autoSpeakRef = useRef(autoSpeak);
+  autoSpeakRef.current = autoSpeak;
+
+  const showToast = useCallback((msg) => {
+    setToast(msg);
+    setTimeout(() => {
+      setToast((curr) => (curr === msg ? null : curr));
+    }, 4200);
+  }, []);
+
+  const playMessageAudio = useCallback(
+    (msg) => {
+      if (!msg?.translatedText) return;
+      setSpeakingMessageId(msg.id);
+      speakText({
+        text: msg.translatedText,
+        langCode: msg.targetLang,
+        onEnd: () => setSpeakingMessageId((curr) => (curr === msg.id ? null : curr)),
+        onFallbackNotice: (notice) => showToast(notice)
+      });
+    },
+    [showToast]
+  );
+
+  // Track browser online/offline state
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => {
+      setIsOnline(false);
+      showToast('Poor/No connectivity — switched to offline local NLU phrasebook.');
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [showToast]);
+
+  // Connect WebSocket room sync
+  useEffect(() => {
+    let closed = false;
+    let reconnectTimer = null;
+
+    const connect = () => {
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${proto}//${window.location.host}/ws?code=${encodeURIComponent(
+        roomCode
+      )}&role=${encodeURIComponent(viewMode)}`;
+
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (!closed) setWsConnected(true);
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          if (data.type === 'session_state' && data.session) {
+            setSession(data.session);
+          } else if (data.type === 'presence') {
+            setSession((prev) => ({ ...prev, connectedCount: data.connectedCount }));
+          } else if (data.type === 'langs_updated') {
+            setSession((prev) => ({
+              ...prev,
+              riderLang: data.riderLang,
+              customerLang: data.customerLang
+            }));
+          } else if (data.type === 'speaking_status') {
+            setOtherSpeaking((prev) => ({
+              ...prev,
+              [data.role]: Boolean(data.isSpeaking)
+            }));
+          } else if (data.type === 'new_message' && data.message) {
+            setSession((prev) => {
+              if (prev.messages.some((m) => m.id === data.message.id)) return prev;
+              return {
+                ...prev,
+                context: data.context || prev.context,
+                messages: [...prev.messages, data.message]
+              };
+            });
+
+            if (
+              autoSpeakRef.current &&
+              lastSpokenMsgIdRef.current !== data.message.id
+            ) {
+              lastSpokenMsgIdRef.current = data.message.id;
+              playMessageAudio(data.message);
+            }
+          }
+        } catch {
+          // Ignore invalid socket payload
+        }
+      };
+
+      ws.onclose = () => {
+        if (!closed) {
+          setWsConnected(false);
+          reconnectTimer = setTimeout(connect, 2000);
+        }
+      };
+    };
+
+    connect();
+    return () => {
+      closed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      wsRef.current?.close();
+    };
+  }, [roomCode, viewMode, playMessageAudio]);
+
+  const updateLanguages = (nextRiderLang, nextCustomerLang) => {
+    setSession((prev) => ({
+      ...prev,
+      riderLang: nextRiderLang,
+      customerLang: nextCustomerLang
+    }));
+    if (wsRef.current?.readyState === 1) {
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'update_langs',
+          riderLang: nextRiderLang,
+          customerLang: nextCustomerLang
+        })
+      );
+    }
+  };
+
+  const emitSpeakingStatus = (role, isSpeaking) => {
+    if (wsRef.current?.readyState === 1) {
+      wsRef.current.send(JSON.stringify({ type: 'speaking_status', role, isSpeaking }));
+    }
+  };
+
+  const sendMessage = async ({
+    role,
+    rawText,
+    sourceLang,
+    targetLang,
+    confidence = 0.92,
+    noiseLevel = 'quiet',
+    skipConfirm = false,
+    forceConfirm = false,
+    shortcutId = null
+  }) => {
+    try {
+      const res = await fetch(`/api/sessions/${encodeURIComponent(roomCode)}/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          role,
+          rawText,
+          sourceLang,
+          targetLang,
+          confidence,
+          noiseLevel,
+          skipConfirm,
+          forceConfirm,
+          shortcutId
+        })
+      });
+
+      const data = await res.json();
+      if (data.pendingConfirmation) {
+        setPendingConfirm({
+          role,
+          ...data.pendingConfirmation
+        });
+        return { committed: false, pending: true };
+      }
+
+      if (data.committed && data.message) {
+        setPendingConfirm(null);
+        // Ensure local state updates even if WS lags
+        setSession((prev) => {
+          if (prev.messages.some((m) => m.id === data.message.id)) return prev;
+          return data.session || { ...prev, messages: [...prev.messages, data.message] };
+        });
+        if (autoSpeakRef.current && lastSpokenMsgIdRef.current !== data.message.id) {
+          lastSpokenMsgIdRef.current = data.message.id;
+          playMessageAudio(data.message);
+        }
+      }
+      return data;
+    } catch {
+      showToast('Network issue reaching server — check connection and retry.');
+      return { committed: false, error: true };
+    }
+  };
+
+  const handleShortcut = async ({ role, shortcut, sourceLang, targetLang }) => {
+    const localText = shortcut.translations[sourceLang]?.text || shortcut.english;
+    await sendMessage({
+      role,
+      rawText: localText,
+      sourceLang,
+      targetLang,
+      confidence: 1.0,
+      noiseLevel: 'quiet',
+      skipConfirm: true,
+      shortcutId: shortcut.id
+    });
+  };
+
+  const handleConfirmPending = async (editedText) => {
+    if (!pendingConfirm) return;
+    const { role, sourceLang, targetLang, noiseLevel } = pendingConfirm;
+    setPendingConfirm(null);
+    await sendMessage({
+      role,
+      rawText: editedText,
+      sourceLang,
+      targetLang,
+      confidence: 0.98,
+      noiseLevel,
+      skipConfirm: true
+    });
+  };
+
+  const handleResetSession = async () => {
+    stopSpeaking();
+    setPendingConfirm(null);
+    await fetch(`/api/sessions/${encodeURIComponent(roomCode)}/reset`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        riderLang: session.riderLang,
+        customerLang: session.customerLang
+      })
+    });
+    showToast('Handoff complete — conversation cleared for privacy.');
+  };
+
+  const handleCopyPartnerLink = async () => {
+    const targetRole = viewMode === 'rider' ? 'customer' : 'customer';
+    const url = `${window.location.origin}/?room=${encodeURIComponent(roomCode)}&role=${targetRole}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2500);
+      showToast('Masked Customer invite link copied! Open in another tab or phone.');
+    } catch {
+      showToast(`Share URL: ${url}`);
+    }
+  };
+
+  const runDemoScenario = async (scenario) => {
+    if (demoRunning) return;
+    setDemoRunning(true);
+    setPendingConfirm(null);
+    stopSpeaking();
+
+    await fetch(`/api/sessions/${encodeURIComponent(roomCode)}/reset`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        riderLang: scenario.riderLang,
+        customerLang: scenario.customerLang
+      })
+    });
+
+    updateLanguages(scenario.riderLang, scenario.customerLang);
+
+    for (let i = 0; i < scenario.turns.length; i++) {
+      const turn = scenario.turns[i];
+      const src = turn.role === 'rider' ? scenario.riderLang : scenario.customerLang;
+      const tgt = turn.role === 'rider' ? scenario.customerLang : scenario.riderLang;
+
+      await sendMessage({
+        role: turn.role,
+        rawText: turn.spoken,
+        sourceLang: src,
+        targetLang: tgt,
+        confidence: turn.confidence,
+        noiseLevel: turn.noiseLevel,
+        forceConfirm: Boolean(turn.forceConfirm)
+      });
+
+      if (i < scenario.turns.length - 1) {
+        await new Promise((r) => setTimeout(r, 1700));
+      }
+    }
+    setDemoRunning(false);
+  };
+
+  return (
+    <div
+      className={`min-h-screen transition-colors ${
+        highContrast ? 'bg-black text-white' : 'bg-slate-950 text-slate-50'
+      }`}
+    >
+      {/* Top App Bar */}
+      <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-slate-950/90 backdrop-blur-md">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-orange-500 to-amber-600 text-white shadow-lg shadow-orange-600/30 font-black text-lg">
+              🎙
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h1 className="text-base sm:text-lg font-extrabold tracking-tight text-white">
+                  BoloBridge
+                </h1>
+                <span className="hidden md:inline-flex items-center rounded-full bg-orange-500/15 border border-orange-500/30 px-2 py-0.5 text-[10px] font-bold text-orange-300">
+                  India Runs on Voice
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Last-100m Voice Translator for Delivery Partners &amp; Customers
+              </p>
+            </div>
+          </div>
+
+          {/* Mode Switcher + Utility Controls */}
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <div className="inline-flex rounded-xl border border-slate-800 bg-slate-900 p-0.5 text-xs">
+              <button
+                onClick={() => setViewMode('bridge')}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-semibold transition ${
+                  viewMode === 'bridge' ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <Users className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Split Bridge</span>
+              </button>
+              <button
+                onClick={() => setViewMode('rider')}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-semibold transition ${
+                  viewMode === 'rider' ? 'bg-orange-600 text-white' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <Bike className="h-3.5 w-3.5" />
+                <span>Rider</span>
+              </button>
+              <button
+                onClick={() => setViewMode('customer')}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-semibold transition ${
+                  viewMode === 'customer' ? 'bg-cyan-600 text-white' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <User className="h-3.5 w-3.5" />
+                <span>Customer</span>
+              </button>
+            </div>
+
+            <button
+              onClick={() => {
+                if (autoSpeak) stopSpeaking();
+                setAutoSpeak((v) => !v);
+              }}
+              className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-2 text-xs font-semibold transition ${
+                autoSpeak
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                  : 'border-slate-800 bg-slate-900 text-slate-400'
+              }`}
+              title="Automatically play translated speech aloud"
+            >
+              {autoSpeak ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+              <span className="hidden md:inline">{autoSpeak ? 'Auto-Speak ON' : 'Muted'}</span>
+            </button>
+
+            <button
+              onClick={() => setHighContrast((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-2 text-xs font-semibold transition ${
+                highContrast
+                  ? 'border-yellow-400 bg-yellow-400/20 text-yellow-200'
+                  : 'border-slate-800 bg-slate-900 text-slate-300'
+              }`}
+              title="High-Contrast Outdoor Sunlight Mode"
+            >
+              {highContrast ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+
+            <button
+              onClick={handleCopyPartnerLink}
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-900 hover:bg-slate-800 px-2.5 py-2 text-xs font-semibold text-slate-200"
+              title="Copy masked second-device link for Customer phone"
+            >
+              {copiedLink ? <Check className="h-4 w-4 text-emerald-400" /> : <Share2 className="h-4 w-4" />}
+              <span className="hidden lg:inline">{copiedLink ? 'Link Copied' : 'Pair Phone'}</span>
+            </button>
+
+            <button
+              onClick={handleResetSession}
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-900 hover:bg-slate-800 px-2.5 py-2 text-xs font-semibold text-slate-300"
+              title="End delivery handoff & clear messages"
+            >
+              <RotateCcw className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="mx-auto max-w-6xl px-3 sm:px-4 py-4 space-y-4">
+        {/* Connectivity & Toast Alert */}
+        {(!isOnline || !wsConnected || toast) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/90 px-3.5 py-2 text-xs">
+            <div className="flex items-center gap-2">
+              {isOnline && wsConnected ? (
+                <Wifi className="h-4 w-4 text-emerald-400" />
+              ) : (
+                <WifiOff className="h-4 w-4 text-amber-400" />
+              )}
+              <span className="text-slate-200">
+                {toast ||
+                  (!isOnline
+                    ? 'Offline Mode: Local delivery phrasebook active.'
+                    : 'Reconnecting live bridge...')}
+              </span>
+            </div>
+            {toast && (
+              <button
+                onClick={() => setToast(null)}
+                className="text-slate-400 hover:text-white font-semibold"
+              >
+                Dismiss
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Privacy + Extracted Gate/Flat/OTP Context Bar */}
+        <PinnedContextBar session={session} highContrast={highContrast} />
+
+        {/* Instant Interactive Scenarios Bar */}
+        <div className="rounded-2xl border border-slate-800/90 bg-slate-900/50 px-3.5 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-300">
+              <Sparkles className="h-4 w-4 text-amber-400" />
+              <span>Try Live Scenarios:</span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {DEMO_SCENARIOS.map((sc) => (
+                <button
+                  key={sc.id}
+                  disabled={demoRunning}
+                  onClick={() => runDemoScenario(sc)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950/80 hover:border-brand-500 hover:bg-slate-800 disabled:opacity-50 px-3 py-1.5 text-xs font-semibold text-slate-200 transition"
+                  title={sc.subtitle}
+                >
+                  <Play className="h-3 w-3 text-brand-400 fill-current" />
+                  {sc.title}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Clarity Confirmation / Repeat Prompt when noisy or ambiguous */}
+        <ConfirmationBanner
+          pending={pendingConfirm}
+          onConfirm={handleConfirmPending}
+          onRetry={() => {
+            setPendingConfirm(null);
+            showToast('Tap the mic button to speak clearly again.');
+          }}
+          onCancel={() => setPendingConfirm(null)}
+        />
+
+        {/* Voice Decks (Split Bridge OR Single-Role Mobile View) */}
+        <div
+          className={`grid gap-4 ${
+            viewMode === 'bridge' ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1 max-w-xl mx-auto'
+          }`}
+        >
+          {(viewMode === 'bridge' || viewMode === 'rider') && (
+            <VoicePanel
+              role="rider"
+              langCode={session.riderLang}
+              otherLangCode={session.customerLang}
+              onLangChange={(lang) => updateLanguages(lang, session.customerLang)}
+              onSendVoiceResult={sendMessage}
+              onSendShortcut={handleShortcut}
+              onSpeakingStatusChange={(speaking) => emitSpeakingStatus('rider', speaking)}
+              otherIsSpeaking={otherSpeaking.customer}
+              highContrast={highContrast}
+            />
+          )}
+
+          {(viewMode === 'bridge' || viewMode === 'customer') && (
+            <VoicePanel
+              role="customer"
+              langCode={session.customerLang}
+              otherLangCode={session.riderLang}
+              onLangChange={(lang) => updateLanguages(session.riderLang, lang)}
+              onSendVoiceResult={sendMessage}
+              onSendShortcut={handleShortcut}
+              onSpeakingStatusChange={(speaking) => emitSpeakingStatus('customer', speaking)}
+              otherIsSpeaking={otherSpeaking.rider}
+              highContrast={highContrast}
+            />
+          )}
+        </div>
+
+        {/* Live Translated Conversation Transcript */}
+        <section className="space-y-2">
+          <div className="flex items-center justify-between px-1">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+              Live Translated Conversation ({session.messages.length})
+            </h2>
+            <span className="text-[11px] text-slate-500">
+              Original + Translation + Romanized Pronunciation
+            </span>
+          </div>
+          <ConversationFeed
+            messages={session.messages}
+            onReplay={playMessageAudio}
+            speakingMessageId={speakingMessageId}
+            viewerRole={viewMode}
+            highContrast={highContrast}
+          />
+        </section>
+      </main>
+    </div>
+  );
+}
