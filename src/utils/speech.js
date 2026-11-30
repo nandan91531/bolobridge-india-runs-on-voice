@@ -159,14 +159,59 @@ export function startVoiceUtterance({
   };
 }
 
-let activeAudio = null;
+let sharedAudio = null;
+let audioUnlocked = false;
 let playbackSeq = 0;
+
+// Tiny 44-byte silent WAV data URI used solely to unlock browser autoplay on user gesture
+const SILENT_WAV =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+function getSharedAudio() {
+  if (!sharedAudio && typeof Audio !== 'undefined') {
+    sharedAudio = new Audio();
+  }
+  return sharedAudio;
+}
+
+export function isAudioUnlocked() {
+  return audioUnlocked;
+}
+
+/**
+ * Unlock HTML5 Audio playback inside a user gesture so incoming voice messages
+ * from the opposite side auto-play cleanly without NotAllowedError.
+ */
+export function unlockAudioPlayback() {
+  if (audioUnlocked) return Promise.resolve(true);
+  const audio = getSharedAudio();
+  if (!audio) return Promise.resolve(false);
+  try {
+    audio.src = SILENT_WAV;
+    audio.volume = 0.01;
+    const p = audio.play();
+    if (p && typeof p.then === 'function') {
+      return p
+        .then(() => {
+          audio.pause();
+          audio.volume = 1;
+          audioUnlocked = true;
+          return true;
+        })
+        .catch(() => false);
+    }
+    audioUnlocked = true;
+    return Promise.resolve(true);
+  } catch {
+    return Promise.resolve(false);
+  }
+}
 
 export function stopSpeaking() {
   playbackSeq += 1;
-  if (activeAudio) {
-    activeAudio.pause();
-    activeAudio = null;
+  if (sharedAudio) {
+    sharedAudio.pause();
+    sharedAudio.currentTime = 0;
   }
   if (window.speechSynthesis) {
     window.speechSynthesis.cancel();
@@ -175,9 +220,17 @@ export function stopSpeaking() {
 
 /**
  * Play spoken audio in target Indian language.
- * Uses a monotonic playback token so rapid or overlapping calls never echo.
+ * Reuses a gesture-unlocked Audio element and reports NotAllowedError cleanly
+ * if the receiving tab has not been tapped yet.
  */
-export async function speakText({ text, langCode, onStart, onEnd, onFallbackNotice }) {
+export async function speakText({
+  text,
+  langCode,
+  onStart,
+  onEnd,
+  onFallbackNotice,
+  onAutoplayBlocked
+}) {
   if (!text) return;
   stopSpeaking();
   const mySeq = playbackSeq;
@@ -201,20 +254,30 @@ export async function speakText({ text, langCode, onStart, onEnd, onFallbackNoti
       if (mySeq !== playbackSeq) return;
 
       const objUrl = URL.createObjectURL(blob);
-      const audio = new Audio(objUrl);
-      activeAudio = audio;
+      const audio = getSharedAudio() || new Audio();
+      audio.volume = 1;
+      audio.src = objUrl;
       audio.onended = () => {
         URL.revokeObjectURL(objUrl);
-        if (activeAudio === audio) activeAudio = null;
         onEnd?.();
       };
       audio.onerror = () => {
         URL.revokeObjectURL(objUrl);
-        if (activeAudio === audio) activeAudio = null;
         if (mySeq === playbackSeq) fallbackToWebSpeech();
       };
-      await audio.play();
-      return;
+      try {
+        await audio.play();
+        audioUnlocked = true;
+        return;
+      } catch (playErr) {
+        URL.revokeObjectURL(objUrl);
+        if (playErr?.name === 'NotAllowedError') {
+          onEnd?.();
+          onAutoplayBlocked?.();
+          return;
+        }
+        throw playErr;
+      }
     }
   } catch {
     // Fall through to Web Speech Synthesis

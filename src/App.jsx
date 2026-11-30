@@ -20,7 +20,7 @@ import PinnedContextBar from './components/PinnedContextBar.jsx';
 import ConversationFeed from './components/ConversationFeed.jsx';
 import VoicePanel from './components/VoicePanel.jsx';
 import ConfirmationBanner from './components/ConfirmationBanner.jsx';
-import { speakText, stopSpeaking } from './utils/speech.js';
+import { speakText, stopSpeaking, unlockAudioPlayback } from './utils/speech.js';
 
 function getInitialParams() {
   const params = new URLSearchParams(window.location.search);
@@ -58,12 +58,36 @@ export default function App() {
   const [toast, setToast] = useState(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const [demoRunning, setDemoRunning] = useState(false);
+  const [queuedAudioMsg, setQueuedAudioMsg] = useState(null);
 
   const wsRef = useRef(null);
   const bcRef = useRef(null);
   const seenMessageIdsRef = useRef(new Set());
   const autoSpeakRef = useRef(autoSpeak);
   autoSpeakRef.current = autoSpeak;
+  const viewModeRef = useRef(viewMode);
+  viewModeRef.current = viewMode;
+
+  const shouldAutoSpeakForViewer = useCallback((messageRole) => {
+    const mode = viewModeRef.current;
+    if (mode === 'bridge') return true;
+    if (mode === 'rider') return messageRole === 'customer';
+    if (mode === 'customer') return messageRole === 'rider';
+    return true;
+  }, []);
+
+  // Unlock browser audio autoplay on first interaction in this tab
+  useEffect(() => {
+    const handleUnlock = () => {
+      unlockAudioPlayback();
+    };
+    window.addEventListener('pointerdown', handleUnlock, { passive: true });
+    window.addEventListener('keydown', handleUnlock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleUnlock);
+      window.removeEventListener('keydown', handleUnlock);
+    };
+  }, []);
 
   const showToast = useCallback((msg) => {
     setToast(msg);
@@ -80,7 +104,10 @@ export default function App() {
         text: msg.translatedText,
         langCode: msg.targetLang,
         onEnd: () => setSpeakingMessageId((curr) => (curr === msg.id ? null : curr)),
-        onFallbackNotice: (notice) => showToast(notice)
+        onFallbackNotice: (notice) => showToast(notice),
+        onAutoplayBlocked: () => {
+          setQueuedAudioMsg(msg);
+        }
       });
     },
     [showToast]
@@ -120,7 +147,7 @@ export default function App() {
         };
       });
 
-      if (shouldAutoSpeak && autoSpeakRef.current) {
+      if (shouldAutoSpeak && autoSpeakRef.current && shouldAutoSpeakForViewer(message.role)) {
         playMessageAudio(message);
       }
     };
@@ -192,17 +219,19 @@ export default function App() {
             const newMsgs = (remote.messages || []).filter(
               (m) => m?.id && !seenMessageIdsRef.current.has(m.id)
             );
-            // If multiple messages arrived between polls, add all silently except speak only the newest
-            newMsgs.forEach((m, idx) =>
+            // Only auto-speak the newest incoming message from the opposite role
+            const speakable = newMsgs.filter((m) => shouldAutoSpeakForViewer(m.role));
+            const lastSpeakableId = speakable[speakable.length - 1]?.id;
+            newMsgs.forEach((m) =>
               applyIncomingMessage(m, remote.context, {
-                shouldAutoSpeak: idx === newMsgs.length - 1
+                shouldAutoSpeak: m.id === lastSpeakableId
               })
             );
           }
         } catch {
           // ignore transient poll errors
         }
-      }, 3000);
+      }, 2000);
     };
 
     const connectWs = () => {
@@ -355,7 +384,7 @@ export default function App() {
           message: data.message,
           context: data.session?.context
         });
-        if (isFirstSeen && autoSpeakRef.current) {
+        if (isFirstSeen && autoSpeakRef.current && shouldAutoSpeakForViewer(data.message.role)) {
           playMessageAudio(data.message);
         }
       }
@@ -602,6 +631,35 @@ export default function App() {
               </button>
             )}
           </div>
+        )}
+
+        {/* Browser Autoplay Unlock Prompt when an incoming message arrives on an untouched tab */}
+        {queuedAudioMsg && (
+          <button
+            type="button"
+            onClick={async () => {
+              const msg = queuedAudioMsg;
+              setQueuedAudioMsg(null);
+              await unlockAudioPlayback();
+              playMessageAudio(msg);
+            }}
+            className="w-full flex items-center justify-between gap-3 rounded-2xl border-2 border-emerald-400 bg-emerald-950/80 px-4 py-3 text-left shadow-lg hover:bg-emerald-900/80 transition"
+          >
+            <div className="flex items-center gap-2.5">
+              <Volume2 className="h-5 w-5 text-emerald-300 animate-pulse shrink-0" />
+              <div>
+                <div className="text-xs font-extrabold text-emerald-200">
+                  New voice message received! Tap here once to play &amp; enable auto-voice
+                </div>
+                <div className="text-xs text-emerald-100/80 truncate max-w-md">
+                  {queuedAudioMsg.translatedText}
+                </div>
+              </div>
+            </div>
+            <span className="rounded-xl bg-emerald-400 px-3 py-1.5 text-xs font-extrabold text-slate-950 shrink-0">
+              Play Voice
+            </span>
+          </button>
         )}
 
         {/* Privacy + Extracted Gate/Flat/OTP Context Bar */}
