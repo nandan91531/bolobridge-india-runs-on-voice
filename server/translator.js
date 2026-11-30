@@ -430,7 +430,7 @@ async function translateWithWeb({ text, sourceLang, targetLang, entities }) {
     // Try MyMemory fallback
   }
 
-  // 3) MyMemory fallback — reject if it echoes untranslated Latin text when target is Indic
+  // 3) MyMemory fallback - reject if it echoes untranslated Latin text when target is Indic
   try {
     const mmSource = effectiveSource === 'auto' ? 'en' : effectiveSource;
     if (mmSource !== targetLang) {

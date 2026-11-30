@@ -41,7 +41,7 @@ export default function ConfirmationBanner({ pending, onConfirm, onRetry, onCanc
 
       <div className="mt-3 space-y-2">
         <label className="block text-[11px] font-semibold uppercase tracking-wider text-amber-200/80">
-          What we heard ({srcLang.nativeName}) — tap to edit if misheard:
+          What we heard ({srcLang.nativeName}) - tap to edit if misheard:
         </label>
         <input
           type="text"

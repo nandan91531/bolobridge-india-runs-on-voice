@@ -83,7 +83,7 @@ export function extractEntities(text = '') {
     }
   };
 
-  // Gates (English, Hinglish, and regional scripts) — require a modifier or gate number/letter
+  // Gates (English, Hinglish, and regional scripts) - require a modifier or gate number/letter
   const gatePatterns = [
     /\b(?:main|back|front|side|north|south|east|west|service|entry|exit|mukhya|piche|wrong|galat)\s+gate(?:\s*(?:no\.?|number|#)?\s*(?:\d{1,3}[a-z]?|[A-Z]))?\b/gi,
     /\bgate\s*(?:no\.?|number|#)?\s*(?:\d{1,3}[a-z]?|[A-Z])\b/gi,

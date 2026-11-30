@@ -150,7 +150,7 @@ export default function App() {
     const onOnline = () => setIsOnline(true);
     const onOffline = () => {
       setIsOnline(false);
-      showToast('Poor/No connectivity — switched to offline local NLU phrasebook.');
+      showToast('Poor/No connectivity - switched to offline local NLU phrasebook.');
     };
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
@@ -534,7 +534,7 @@ export default function App() {
       }
       return data;
     } catch {
-      showToast('Network issue reaching server — check connection and retry.');
+      showToast('Network issue reaching server - check connection and retry.');
       return { committed: false, error: true };
     }
   };
@@ -585,7 +585,7 @@ export default function App() {
       setSession(resetSession);
       bcRef.current?.postMessage({ type: 'session_state', session: resetSession });
     }
-    showToast('Handoff complete — conversation cleared for privacy.');
+    showToast('Handoff complete - conversation cleared for privacy.');
   };
 
   const switchViewMode = (nextMode) => {

@@ -1,11 +1,11 @@
-# BoloBridge — Last-100m Voice Bridge for Indian Food Delivery
+# BoloBridge - Last-100m Voice Bridge for Indian Food Delivery
 
 Built for **Scaler × Wispr Flow: India Runs on Voice**.
 
-BoloBridge removes the language barrier during the most frustrating part of food delivery in Indian cities — the last 100 metres outside apartments, gated communities, and tech parks. Delivery partners and customers can speak naturally in their own language and hear immediate, verified spoken translations in the other person's language, with zero typing and zero phone number exposure.
+BoloBridge removes the language barrier during the most frustrating part of food delivery in Indian cities - the last 100 metres outside apartments, gated communities, and tech parks. Delivery partners and customers can speak naturally in their own language and hear immediate, verified spoken translations in the other person's language, with zero typing and zero phone number exposure.
 
 ## Supported Languages (Extensible Registry)
-- **Hindi** (`hi` / `hi-IN`) — including Hinglish & Bhojpuri-friendly code-mixed phrases
+- **Hindi** (`hi` / `hi-IN`) - including Hinglish & Bhojpuri-friendly code-mixed phrases
 - **Kannada** (`kn` / `kn-IN`)
 - **Tamil** (`ta` / `ta-IN`)
 - **Telugu** (`te` / `te-IN`)
@@ -26,12 +26,12 @@ Adding another Indian language (e.g., Marathi, Bengali, Gujarati, Odia, Punjabi)
   1. Instant Shortcut Phrasebook
   2. Optional LLM (`GEMINI_API_KEY`) or Live Entity-Locked Web Translation
   3. Offline Indian Delivery NLU + Compositional Translator (works even with zero internet or API keys)
-- **Privacy by Design**: Ephemeral room codes (`ORD-4021`) and masked IDs (`Partner #R21 ↔ Customer #C40`) — no phone numbers are stored or displayed.
+- **Privacy by Design**: Ephemeral room codes (`ORD-4021`) and masked IDs (`Partner #R21 ↔ Customer #C40`) - no phone numbers are stored or displayed.
 - **Graceful Fallbacks**: Keyboard/text fallback when mic permission is denied or unsupported, plus offline banner and audio playback fallback.
 
 ## Running with Docker (One Command)
 
-No `.env` file or secret API keys are required — BoloBridge starts out-of-the-box with its built-in translation and offline Indian delivery NLU pipeline.
+No `.env` file or secret API keys are required - BoloBridge starts out-of-the-box with its built-in translation and offline Indian delivery NLU pipeline.
 
 ```bash
 docker compose up --build
