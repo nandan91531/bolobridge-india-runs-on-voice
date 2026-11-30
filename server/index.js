@@ -64,7 +64,25 @@ export function createExpressApp({ serverless = false, onBroadcast = null } = {}
     const session = clearSession(req.params.code) || getOrCreateSession(req.params.code);
     if (req.body?.riderLang) session.riderLang = req.body.riderLang;
     if (req.body?.customerLang) session.customerLang = req.body.customerLang;
+    if (req.body?.riderLang || req.body?.customerLang) {
+      session.langUpdatedAt = Date.now();
+    }
     emitBroadcast(session, { type: 'session_state', session: serializeSession(session) });
+    res.json(serializeSession(session));
+  });
+
+  app.post('/api/sessions/:code/languages', (req, res) => {
+    const session = getOrCreateSession(req.params.code);
+    const { riderLang, customerLang } = req.body || {};
+    if (riderLang) session.riderLang = riderLang;
+    if (customerLang) session.customerLang = customerLang;
+    session.langUpdatedAt = Date.now();
+    emitBroadcast(session, {
+      type: 'langs_updated',
+      riderLang: session.riderLang,
+      customerLang: session.customerLang,
+      langUpdatedAt: session.langUpdatedAt
+    });
     res.json(serializeSession(session));
   });
 
@@ -117,8 +135,14 @@ export function createExpressApp({ serverless = false, onBroadcast = null } = {}
         shortcutId = null
       } = req.body || {};
 
-      if (riderLang) session.riderLang = riderLang;
-      if (customerLang) session.customerLang = customerLang;
+      if (riderLang && riderLang !== session.riderLang) {
+        session.riderLang = riderLang;
+        session.langUpdatedAt = Date.now();
+      }
+      if (customerLang && customerLang !== session.customerLang) {
+        session.customerLang = customerLang;
+        session.langUpdatedAt = Date.now();
+      }
 
       if (!rawText || !String(rawText).trim()) {
         return res.status(400).json({ error: 'rawText is required' });

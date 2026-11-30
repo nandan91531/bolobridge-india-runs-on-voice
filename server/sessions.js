@@ -34,6 +34,7 @@ export function createSession({
     customerMask: `Customer #C${sessionCode.slice(0, 2)}`,
     riderLang,
     customerLang,
+    langUpdatedAt: 0,
     createdAt: Date.now(),
     updatedAt: Date.now(),
     context: {
@@ -115,6 +116,7 @@ export function serializeSession(session) {
     customerMask: session.customerMask,
     riderLang: session.riderLang,
     customerLang: session.customerLang,
+    langUpdatedAt: session.langUpdatedAt || 0,
     context: session.context,
     messages: session.messages,
     connectedCount: session.clients.size,

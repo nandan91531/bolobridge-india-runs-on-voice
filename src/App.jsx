@@ -31,8 +31,37 @@ function getInitialParams() {
   return { room, viewMode };
 }
 
+function loadSavedLangs(room) {
+  try {
+    const raw = localStorage.getItem(`bolobridge_langs_${room}`);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        riderLang: parsed.riderLang || 'hi',
+        customerLang: parsed.customerLang || 'kn',
+        langUpdatedAt: Number(parsed.langUpdatedAt || 0)
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { riderLang: 'hi', customerLang: 'kn', langUpdatedAt: 0 };
+}
+
+function saveLangsLocally(room, riderLang, customerLang, langUpdatedAt) {
+  try {
+    localStorage.setItem(
+      `bolobridge_langs_${room}`,
+      JSON.stringify({ riderLang, customerLang, langUpdatedAt })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export default function App() {
   const init = getInitialParams();
+  const savedLangs = loadSavedLangs(init.room);
   const [roomCode, setRoomCode] = useState(init.room);
   const [viewMode, setViewMode] = useState(init.viewMode); // 'bridge' | 'rider' | 'customer'
   const [session, setSession] = useState({
@@ -40,8 +69,8 @@ export default function App() {
     orderMask: `ORD-${init.room}`,
     riderMask: 'Partner #R21',
     customerMask: 'Customer #C40',
-    riderLang: 'hi',
-    customerLang: 'kn',
+    riderLang: savedLangs.riderLang,
+    customerLang: savedLangs.customerLang,
     context: { gates: [], towers: [], flats: [], floors: [], otps: [], landmarks: [] },
     messages: [],
     connectedCount: 1
@@ -63,6 +92,9 @@ export default function App() {
   const wsRef = useRef(null);
   const bcRef = useRef(null);
   const seenMessageIdsRef = useRef(new Set());
+  const langUpdatedAtRef = useRef(savedLangs.langUpdatedAt);
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
   const autoSpeakRef = useRef(autoSpeak);
   autoSpeakRef.current = autoSpeak;
   const viewModeRef = useRef(viewMode);
@@ -157,7 +189,19 @@ export default function App() {
       (sessionData.messages || []).forEach((m) => {
         if (m?.id) seenMessageIdsRef.current.add(m.id);
       });
-      setSession(sessionData);
+      setSession((prev) => {
+        const remoteTs = Number(sessionData.langUpdatedAt || 0);
+        const acceptRemoteLangs = remoteTs > langUpdatedAtRef.current;
+        if (acceptRemoteLangs) {
+          langUpdatedAtRef.current = remoteTs;
+          saveLangsLocally(roomCode, sessionData.riderLang, sessionData.customerLang, remoteTs);
+        }
+        return {
+          ...sessionData,
+          riderLang: acceptRemoteLangs ? sessionData.riderLang : prev.riderLang,
+          customerLang: acceptRemoteLangs ? sessionData.customerLang : prev.customerLang
+        };
+      });
     };
 
     const handleSyncPayload = (data) => {
@@ -166,11 +210,16 @@ export default function App() {
       } else if (data.type === 'presence') {
         setSession((prev) => ({ ...prev, connectedCount: data.connectedCount }));
       } else if (data.type === 'langs_updated') {
-        setSession((prev) => ({
-          ...prev,
-          riderLang: data.riderLang,
-          customerLang: data.customerLang
-        }));
+        const incomingTs = Number(data.langUpdatedAt || Date.now());
+        if (incomingTs >= langUpdatedAtRef.current) {
+          langUpdatedAtRef.current = incomingTs;
+          saveLangsLocally(roomCode, data.riderLang, data.customerLang, incomingTs);
+          setSession((prev) => ({
+            ...prev,
+            riderLang: data.riderLang,
+            customerLang: data.customerLang
+          }));
+        }
       } else if (data.type === 'speaking_status') {
         setOtherSpeaking((prev) => ({
           ...prev,
@@ -195,6 +244,18 @@ export default function App() {
     const startServerlessSync = async () => {
       setServerlessMode(true);
       try {
+        // Push locally saved non-default languages if user already selected them
+        if (langUpdatedAtRef.current > 0) {
+          fetch(`/api/sessions/${encodeURIComponent(roomCode)}/languages`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              riderLang: sessionRef.current.riderLang,
+              customerLang: sessionRef.current.customerLang
+            })
+          }).catch(() => {});
+        }
+
         const res = await fetch(`/api/sessions/${encodeURIComponent(roomCode)}`);
         if (res.ok && !closed) {
           const data = await res.json();
@@ -202,9 +263,21 @@ export default function App() {
           (data.messages || []).forEach((m) => {
             if (m?.id) seenMessageIdsRef.current.add(m.id);
           });
-          setSession((prev) =>
-            data.messages?.length > prev.messages.length ? data : prev
-          );
+          setSession((prev) => {
+            const remoteTs = Number(data.langUpdatedAt || 0);
+            const useRemoteLangs = remoteTs > langUpdatedAtRef.current;
+            if (useRemoteLangs) {
+              langUpdatedAtRef.current = remoteTs;
+              saveLangsLocally(roomCode, data.riderLang, data.customerLang, remoteTs);
+            }
+            return {
+              ...prev,
+              context: data.messages?.length ? data.context : prev.context,
+              messages: data.messages?.length > prev.messages.length ? data.messages : prev.messages,
+              riderLang: useRemoteLangs ? data.riderLang : prev.riderLang,
+              customerLang: useRemoteLangs ? data.customerLang : prev.customerLang
+            };
+          });
         }
       } catch {
         // ignore
@@ -216,6 +289,16 @@ export default function App() {
           const res = await fetch(`/api/sessions/${encodeURIComponent(roomCode)}`);
           if (res.ok && !closed) {
             const remote = await res.json();
+            const remoteTs = Number(remote.langUpdatedAt || 0);
+            if (remoteTs > langUpdatedAtRef.current) {
+              langUpdatedAtRef.current = remoteTs;
+              saveLangsLocally(roomCode, remote.riderLang, remote.customerLang, remoteTs);
+              setSession((prev) => ({
+                ...prev,
+                riderLang: remote.riderLang,
+                customerLang: remote.customerLang
+              }));
+            }
             const newMsgs = (remote.messages || []).filter(
               (m) => m?.id && !seenMessageIdsRef.current.has(m.id)
             );
@@ -292,17 +375,24 @@ export default function App() {
   }, [roomCode, viewMode, playMessageAudio]);
 
   const updateLanguages = (nextRiderLang, nextCustomerLang) => {
+    const ts = Date.now();
+    langUpdatedAtRef.current = ts;
+    saveLangsLocally(roomCode, nextRiderLang, nextCustomerLang, ts);
+
     setSession((prev) => ({
       ...prev,
       riderLang: nextRiderLang,
       customerLang: nextCustomerLang
     }));
+
     const payload = {
       type: 'langs_updated',
       riderLang: nextRiderLang,
-      customerLang: nextCustomerLang
+      customerLang: nextCustomerLang,
+      langUpdatedAt: ts
     };
     bcRef.current?.postMessage(payload);
+
     if (wsRef.current?.readyState === 1) {
       wsRef.current.send(
         JSON.stringify({
@@ -312,6 +402,15 @@ export default function App() {
         })
       );
     }
+
+    fetch(`/api/sessions/${encodeURIComponent(roomCode)}/languages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        riderLang: nextRiderLang,
+        customerLang: nextCustomerLang
+      })
+    }).catch(() => {});
   };
 
   const emitSpeakingStatus = (role, isSpeaking) => {
@@ -342,8 +441,8 @@ export default function App() {
           rawText,
           sourceLang,
           targetLang,
-          riderLang: session.riderLang,
-          customerLang: session.customerLang,
+          riderLang: sessionRef.current.riderLang,
+          customerLang: sessionRef.current.customerLang,
           confidence,
           noiseLevel,
           skipConfirm,

@@ -159,4 +159,16 @@ describe('Express + WebSocket Session Bridge API', () => {
     assert.ok(confirmed.message.translatedText.includes('ಗೇಟ್'));
     assert.ok(confirmed.session.context.gates.length >= 1);
   });
+
+  it('persists rider and customer language updates on the session', async () => {
+    const updated = await fetch(`${baseUrl}/api/sessions/9090/languages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ riderLang: 'ta', customerLang: 'ml' })
+    }).then((r) => r.json());
+
+    assert.equal(updated.riderLang, 'ta');
+    assert.equal(updated.customerLang, 'ml');
+    assert.ok(updated.langUpdatedAt > 0);
+  });
 });
