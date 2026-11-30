@@ -82,11 +82,11 @@ export default function VoicePanel({
     setIsListening(true);
     onSpeakingStatusChange?.(true);
 
-    captureRef.current = await startVoiceUtterance({
+    captureRef.current = startVoiceUtterance({
       langCode,
       onInterim: (txt) => setInterimText(txt),
       onLevel: (_avg, spectrum) => {
-        setBars(spectrum.map((v) => Math.max(0.12, Math.min(1, v * 1.8))));
+        setBars(spectrum.map((v) => Math.max(0.12, Math.min(1, v * 1.4))));
       },
       onResult: async ({ transcript, confidence, noiseLevel }) => {
         setIsListening(false);
@@ -109,7 +109,7 @@ export default function VoicePanel({
         setBars(Array(12).fill(0.12));
         onSpeakingStatusChange?.(false);
         setMicError(err.message);
-        if (err.code === 'unsupported' || err.code === 'not-allowed') {
+        if (err.code === 'unsupported' || err.code === 'not-allowed' || err.code === 'service-not-allowed') {
           setShowTextFallback(true);
         }
       }

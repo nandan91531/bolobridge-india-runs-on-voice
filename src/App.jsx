@@ -304,6 +304,12 @@ export default function App() {
         })
       });
 
+      if (!res.ok) {
+        const errBody = await res.text();
+        showToast(`Translation server error (${res.status}). Please retry.`);
+        return { committed: false, error: errBody };
+      }
+
       const data = await res.json();
       if (data.pendingConfirmation) {
         setPendingConfirm({
