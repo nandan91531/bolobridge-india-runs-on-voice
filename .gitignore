@@ -6,6 +6,7 @@ dist/
 !.env.example
 *.log
 *.mp4
+DEMO_VIDEO_SCRIPT.md
 .DS_Store
 Thumbs.db
 
