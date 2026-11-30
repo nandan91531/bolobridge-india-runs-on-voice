@@ -180,6 +180,20 @@ const DELIVERY_INTENTS = [
     }
   },
   {
+    id: 'greeting_hello',
+    patterns: [
+      /^\s*(?:hello|hi|hey|namaste|namaskara|namaskaram|vanakkam|हैलो|नमस्ते|नमस्कार|ಹಲೋ|ನಮಸ್ಕಾರ|ஹலோ|வணக்கம்|హలో|నమస్కారం|ഹലോ|നമസ്കാരം)[।.!\s]*$/i
+    ],
+    outputs: {
+      en: { text: 'Hello! I am your delivery partner.', roman: 'Hello! I am your delivery partner.' },
+      hi: { text: 'नमस्ते! मैं आपका डिलीवरी पार्टनर हूँ।', roman: 'Namaste! Main aapka delivery partner hoon.' },
+      kn: { text: 'ನಮಸ್ಕಾರ! ನಾನು ನಿಮ್ಮ ಡೆಲಿವರಿ ಪಾರ್ಟ್ನರ್.', roman: 'Namaskara! Naanu nimma delivery partner.' },
+      ta: { text: 'வணக்கம்! நான் உங்கள் டெலிவரி பார்ட்னர்.', roman: 'Vanakkam! Naan ungal delivery partner.' },
+      te: { text: 'నమస్కారం! నేను మీ డెలివరీ పార్ట్‌నర్.', roman: 'Namaskaram! Nenu mee delivery partner.' },
+      ml: { text: 'നമസ്കാരം! ഞാൻ നിങ്ങളുടെ ഡെലിവറി പാർട്ണർ ആണ്.', roman: 'Namaskaram! Njaan ningalude delivery partner aanu.' }
+    }
+  },
+  {
     id: 'thank_you_delivered',
     patterns: [
       /\b(?:thank|thanks|dhanyavaad|dhanyawad|shukriya|nandri|dhanyavadalu|nanni)\b/i
@@ -317,36 +331,57 @@ async function translateWithWeb({ text, sourceLang, targetLang, entities }) {
 
   const { masked, tokens } = lockEntities(text, entities);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 2400);
+  const timer = setTimeout(() => controller.abort(), 3800);
 
   try {
     const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
       sourceLang
     )}&tl=${encodeURIComponent(targetLang)}&dt=t&dt=rm&q=${encodeURIComponent(masked)}`;
-    const res = await fetch(url, { signal: controller.signal });
-    if (!res.ok) return null;
-    const data = await res.json();
-    const chunks = Array.isArray(data?.[0]) ? data[0] : [];
-    const translatedRaw = chunks
-      .map((c) => (Array.isArray(c) && typeof c[0] === 'string' ? c[0] : ''))
-      .join('')
-      .trim();
+    const res = await fetch(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      signal: controller.signal
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const chunks = Array.isArray(data?.[0]) ? data[0] : [];
+      const translatedRaw = chunks
+        .map((c) => (Array.isArray(c) && typeof c[0] === 'string' ? c[0] : ''))
+        .join('')
+        .trim();
 
-    if (!translatedRaw) return null;
+      if (translatedRaw) {
+        const translatedText = unlockEntities(translatedRaw, tokens);
+        const romanParts = chunks
+          .map((c) => (Array.isArray(c) && typeof c[2] === 'string' ? c[2] : ''))
+          .filter(Boolean)
+          .join(' ')
+          .trim();
 
-    const translatedText = unlockEntities(translatedRaw, tokens);
-    // Google sometimes returns transliteration in last item of data[0]
-    const romanParts = chunks
-      .map((c) => (Array.isArray(c) && typeof c[2] === 'string' ? c[2] : ''))
-      .filter(Boolean)
-      .join(' ')
-      .trim();
+        return {
+          translatedText,
+          translatedRoman: romanParts ? unlockEntities(romanParts, tokens) : null,
+          provider: 'live-web-translate'
+        };
+      }
+    }
 
-    return {
-      translatedText,
-      translatedRoman: romanParts ? unlockEntities(romanParts, tokens) : null,
-      provider: 'live-web-translate'
-    };
+    // Secondary free web translator fallback (MyMemory)
+    const mmUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
+      masked
+    )}&langpair=${encodeURIComponent(`${sourceLang}|${targetLang}`)}`;
+    const mmRes = await fetch(mmUrl, { signal: controller.signal });
+    if (mmRes.ok) {
+      const mmData = await mmRes.json();
+      const mmText = mmData?.responseData?.translatedText;
+      if (mmText && typeof mmText === 'string' && !/MYMEMORY WARNING/i.test(mmText)) {
+        return {
+          translatedText: unlockEntities(mmText.trim(), tokens),
+          translatedRoman: null,
+          provider: 'mymemory-web-translate'
+        };
+      }
+    }
+    return null;
   } catch {
     return null;
   } finally {
