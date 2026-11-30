@@ -61,7 +61,7 @@ export default function App() {
 
   const wsRef = useRef(null);
   const bcRef = useRef(null);
-  const lastSpokenMsgIdRef = useRef(null);
+  const seenMessageIdsRef = useRef(new Set());
   const autoSpeakRef = useRef(autoSpeak);
   autoSpeakRef.current = autoSpeak;
 
@@ -107,8 +107,10 @@ export default function App() {
     let reconnectTimer = null;
     let pollTimer = null;
 
-    const applyIncomingMessage = (message, context) => {
-      if (!message) return;
+    const applyIncomingMessage = (message, context, { shouldAutoSpeak = true } = {}) => {
+      if (!message || seenMessageIdsRef.current.has(message.id)) return;
+      seenMessageIdsRef.current.add(message.id);
+
       setSession((prev) => {
         if (prev.messages.some((m) => m.id === message.id)) return prev;
         return {
@@ -118,15 +120,22 @@ export default function App() {
         };
       });
 
-      if (autoSpeakRef.current && lastSpokenMsgIdRef.current !== message.id) {
-        lastSpokenMsgIdRef.current = message.id;
+      if (shouldAutoSpeak && autoSpeakRef.current) {
         playMessageAudio(message);
       }
     };
 
+    const hydrateSession = (sessionData) => {
+      if (!sessionData) return;
+      (sessionData.messages || []).forEach((m) => {
+        if (m?.id) seenMessageIdsRef.current.add(m.id);
+      });
+      setSession(sessionData);
+    };
+
     const handleSyncPayload = (data) => {
       if (data.type === 'session_state' && data.session) {
-        setSession(data.session);
+        hydrateSession(data.session);
       } else if (data.type === 'presence') {
         setSession((prev) => ({ ...prev, connectedCount: data.connectedCount }));
       } else if (data.type === 'langs_updated') {
@@ -141,7 +150,7 @@ export default function App() {
           [data.role]: Boolean(data.isSpeaking)
         }));
       } else if (data.type === 'new_message' && data.message) {
-        applyIncomingMessage(data.message, data.context);
+        applyIncomingMessage(data.message, data.context, { shouldAutoSpeak: true });
       }
     };
 
@@ -162,6 +171,10 @@ export default function App() {
         const res = await fetch(`/api/sessions/${encodeURIComponent(roomCode)}`);
         if (res.ok && !closed) {
           const data = await res.json();
+          // Seed seen IDs so old history from initial load does NOT replay aloud
+          (data.messages || []).forEach((m) => {
+            if (m?.id) seenMessageIdsRef.current.add(m.id);
+          });
           setSession((prev) =>
             data.messages?.length > prev.messages.length ? data : prev
           );
@@ -176,9 +189,15 @@ export default function App() {
           const res = await fetch(`/api/sessions/${encodeURIComponent(roomCode)}`);
           if (res.ok && !closed) {
             const remote = await res.json();
-            if (remote.messages?.length) {
-              remote.messages.forEach((m) => applyIncomingMessage(m, remote.context));
-            }
+            const newMsgs = (remote.messages || []).filter(
+              (m) => m?.id && !seenMessageIdsRef.current.has(m.id)
+            );
+            // If multiple messages arrived between polls, add all silently except speak only the newest
+            newMsgs.forEach((m, idx) =>
+              applyIncomingMessage(m, remote.context, {
+                shouldAutoSpeak: idx === newMsgs.length - 1
+              })
+            );
           }
         } catch {
           // ignore transient poll errors
@@ -321,7 +340,8 @@ export default function App() {
 
       if (data.committed && data.message) {
         setPendingConfirm(null);
-        // Ensure local state updates even if WS lags or on serverless
+        const isFirstSeen = !seenMessageIdsRef.current.has(data.message.id);
+        seenMessageIdsRef.current.add(data.message.id);
         setSession((prev) => {
           if (prev.messages.some((m) => m.id === data.message.id)) return prev;
           return {
@@ -335,8 +355,7 @@ export default function App() {
           message: data.message,
           context: data.session?.context
         });
-        if (autoSpeakRef.current && lastSpokenMsgIdRef.current !== data.message.id) {
-          lastSpokenMsgIdRef.current = data.message.id;
+        if (isFirstSeen && autoSpeakRef.current) {
           playMessageAudio(data.message);
         }
       }
@@ -379,6 +398,7 @@ export default function App() {
   const handleResetSession = async () => {
     stopSpeaking();
     setPendingConfirm(null);
+    seenMessageIdsRef.current.clear();
     const res = await fetch(`/api/sessions/${encodeURIComponent(roomCode)}/reset`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

@@ -160,8 +160,10 @@ export function startVoiceUtterance({
 }
 
 let activeAudio = null;
+let playbackSeq = 0;
 
 export function stopSpeaking() {
+  playbackSeq += 1;
   if (activeAudio) {
     activeAudio.pause();
     activeAudio = null;
@@ -173,12 +175,12 @@ export function stopSpeaking() {
 
 /**
  * Play spoken audio in target Indian language.
- * Prefers natural regional TTS audio (/api/tts) when online, with seamless fallback
- * to browser Web Speech Synthesis and clean error reporting if offline without voice pack.
+ * Uses a monotonic playback token so rapid or overlapping calls never echo.
  */
 export async function speakText({ text, langCode, onStart, onEnd, onFallbackNotice }) {
   if (!text) return;
   stopSpeaking();
+  const mySeq = playbackSeq;
   const langMeta = getLanguage(langCode);
 
   onStart?.();
@@ -192,8 +194,12 @@ export async function speakText({ text, langCode, onStart, onEnd, onFallbackNoti
   try {
     const url = `/api/tts?lang=${encodeURIComponent(langCode)}&text=${encodeURIComponent(text)}`;
     const res = await fetch(url);
+    if (mySeq !== playbackSeq) return;
+
     if (res.ok) {
       const blob = await res.blob();
+      if (mySeq !== playbackSeq) return;
+
       const objUrl = URL.createObjectURL(blob);
       const audio = new Audio(objUrl);
       activeAudio = audio;
@@ -205,7 +211,7 @@ export async function speakText({ text, langCode, onStart, onEnd, onFallbackNoti
       audio.onerror = () => {
         URL.revokeObjectURL(objUrl);
         if (activeAudio === audio) activeAudio = null;
-        fallbackToWebSpeech();
+        if (mySeq === playbackSeq) fallbackToWebSpeech();
       };
       await audio.play();
       return;
@@ -214,9 +220,12 @@ export async function speakText({ text, langCode, onStart, onEnd, onFallbackNoti
     // Fall through to Web Speech Synthesis
   }
 
-  fallbackToWebSpeech();
+  if (mySeq === playbackSeq) {
+    fallbackToWebSpeech();
+  }
 
   function fallbackToWebSpeech() {
+    if (mySeq !== playbackSeq) return;
     if (!window.speechSynthesis) {
       onFallbackNotice?.(`Audio playback unavailable offline for ${langMeta.name}.`);
       onEnd?.();
