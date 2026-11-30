@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { LANGUAGES, getLanguage } from '../../shared/languages.js';
 import { RIDER_SHORTCUTS, CUSTOMER_SHORTCUTS } from '../../shared/shortcuts.js';
-import { startVoiceUtterance, isSpeechRecognitionSupported } from '../utils/speech.js';
+import { startVoiceUtterance, isSpeechRecognitionSupported, speakText } from '../utils/speech.js';
 
 const ICON_MAP = {
   MapPin,
@@ -163,18 +163,33 @@ export default function VoicePanel({
           </div>
         </div>
 
-        <select
-          value={langCode}
-          onChange={(e) => onLangChange(e.target.value)}
-          aria-label={`${role} language`}
-          className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-bold text-white focus:border-brand-500 focus:outline-none"
-        >
-          {LANGUAGES.map((l) => (
-            <option key={l.code} value={l.code}>
-              {l.nativeName} ({l.name})
-            </option>
-          ))}
-        </select>
+        <div className="flex items-center gap-1.5">
+          <select
+            value={langCode}
+            onChange={(e) => onLangChange(e.target.value)}
+            aria-label={`${role} language`}
+            className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-bold text-white focus:border-brand-500 focus:outline-none"
+          >
+            {LANGUAGES.map((l) => (
+              <option key={l.code} value={l.code}>
+                {l.nativeName} ({l.name})
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() =>
+              speakText({
+                text: langMeta.samplePhrase,
+                langCode
+              })
+            }
+            className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-950 hover:bg-slate-800 px-2.5 py-2 text-xs font-semibold text-slate-200"
+            title={`Test ${langMeta.name} voice output`}
+          >
+            <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
+          </button>
+        </div>
       </div>
 
       {/* Live status if opposite person is speaking */}

@@ -166,21 +166,59 @@ export default function App() {
     let reconnectTimer = null;
     let pollTimer = null;
 
-    const applyIncomingMessage = (message, context, { shouldAutoSpeak = true } = {}) => {
+    const applyIncomingMessage = async (message, context, { shouldAutoSpeak = true } = {}) => {
       if (!message || seenMessageIdsRef.current.has(message.id)) return;
       seenMessageIdsRef.current.add(message.id);
 
+      let finalMessage = message;
+      const mode = viewModeRef.current;
+      const desiredTargetLang =
+        mode === 'customer' && message.role === 'rider'
+          ? sessionRef.current.customerLang
+          : mode === 'rider' && message.role === 'customer'
+            ? sessionRef.current.riderLang
+            : null;
+
+      // Receiver-side language guarantee: even across separate serverless instances,
+      // re-translate if sender didn't have our latest language selection yet
+      if (desiredTargetLang && message.targetLang !== desiredTargetLang) {
+        try {
+          const r = await fetch('/api/translate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              rawText: message.cleanedText || message.rawText,
+              sourceLang: message.sourceLang,
+              targetLang: desiredTargetLang,
+              skipConfirm: true
+            })
+          });
+          if (r.ok) {
+            const retranslated = await r.json();
+            finalMessage = {
+              ...message,
+              targetLang: desiredTargetLang,
+              translatedText: retranslated.translatedText || message.translatedText,
+              translatedRoman: retranslated.translatedRoman ?? message.translatedRoman,
+              provider: retranslated.provider || message.provider
+            };
+          }
+        } catch {
+          // Keep original message if offline re-translate fails
+        }
+      }
+
       setSession((prev) => {
-        if (prev.messages.some((m) => m.id === message.id)) return prev;
+        if (prev.messages.some((m) => m.id === finalMessage.id)) return prev;
         return {
           ...prev,
           context: context || prev.context,
-          messages: [...prev.messages, message]
+          messages: [...prev.messages, finalMessage]
         };
       });
 
-      if (shouldAutoSpeak && autoSpeakRef.current && shouldAutoSpeakForViewer(message.role)) {
-        playMessageAudio(message);
+      if (shouldAutoSpeak && autoSpeakRef.current && shouldAutoSpeakForViewer(finalMessage.role)) {
+        playMessageAudio(finalMessage);
       }
     };
 
@@ -411,6 +449,13 @@ export default function App() {
         customerLang: nextCustomerLang
       })
     }).catch(() => {});
+  };
+
+  const updateRoleLanguage = (changedRole, nextLang) => {
+    const curr = sessionRef.current;
+    const nextRider = changedRole === 'rider' ? nextLang : curr.riderLang;
+    const nextCustomer = changedRole === 'customer' ? nextLang : curr.customerLang;
+    updateLanguages(nextRider, nextCustomer);
   };
 
   const emitSpeakingStatus = (role, isSpeaking) => {
@@ -833,7 +878,7 @@ export default function App() {
               role="rider"
               langCode={session.riderLang}
               otherLangCode={session.customerLang}
-              onLangChange={(lang) => updateLanguages(lang, session.customerLang)}
+              onLangChange={(lang) => updateRoleLanguage('rider', lang)}
               onSendVoiceResult={sendMessage}
               onSendShortcut={handleShortcut}
               onSpeakingStatusChange={(speaking) => emitSpeakingStatus('rider', speaking)}
@@ -847,7 +892,7 @@ export default function App() {
               role="customer"
               langCode={session.customerLang}
               otherLangCode={session.riderLang}
-              onLangChange={(lang) => updateLanguages(session.riderLang, lang)}
+              onLangChange={(lang) => updateRoleLanguage('customer', lang)}
               onSendVoiceResult={sendMessage}
               onSendShortcut={handleShortcut}
               onSpeakingStatusChange={(speaking) => emitSpeakingStatus('customer', speaking)}

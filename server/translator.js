@@ -331,11 +331,16 @@ async function translateWithWeb({ text, sourceLang, targetLang, entities }) {
 
   const { masked, tokens } = lockEntities(text, entities);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3800);
+  const timer = setTimeout(() => controller.abort(), 4200);
+
+  // If speaker's STT produced Latin/Hinglish while sourceLang is Indic (e.g. hi), use auto-detect
+  const isAsciiOnly = /^[\u0000-\u007F]+$/.test(masked);
+  const effectiveSource = sourceLang !== 'en' && isAsciiOnly ? 'auto' : sourceLang;
 
   try {
+    // Primary fast Google Translate endpoint
     const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
-      sourceLang
+      effectiveSource
     )}&tl=${encodeURIComponent(targetLang)}&dt=t&dt=rm&q=${encodeURIComponent(masked)}`;
     const res = await fetch(url, {
       headers: { 'User-Agent': 'Mozilla/5.0' },
@@ -365,20 +370,43 @@ async function translateWithWeb({ text, sourceLang, targetLang, entities }) {
       }
     }
 
-    // Secondary free web translator fallback (MyMemory)
-    const mmUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
-      masked
-    )}&langpair=${encodeURIComponent(`${sourceLang}|${targetLang}`)}`;
-    const mmRes = await fetch(mmUrl, { signal: controller.signal });
-    if (mmRes.ok) {
-      const mmData = await mmRes.json();
-      const mmText = mmData?.responseData?.translatedText;
-      if (mmText && typeof mmText === 'string' && !/MYMEMORY WARNING/i.test(mmText)) {
+    // Secondary Google Chrome-extension endpoint
+    const c5Url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${encodeURIComponent(
+      effectiveSource
+    )}&tl=${encodeURIComponent(targetLang)}&q=${encodeURIComponent(masked)}`;
+    const c5Res = await fetch(c5Url, {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      signal: controller.signal
+    });
+    if (c5Res.ok) {
+      const c5Data = await c5Res.json();
+      const c5Text = Array.isArray(c5Data) ? c5Data[0] : null;
+      if (typeof c5Text === 'string' && c5Text.trim()) {
         return {
-          translatedText: unlockEntities(mmText.trim(), tokens),
+          translatedText: unlockEntities(c5Text.trim(), tokens),
           translatedRoman: null,
-          provider: 'mymemory-web-translate'
+          provider: 'live-web-translate-c5'
         };
+      }
+    }
+
+    // Tertiary free web translator fallback (MyMemory)
+    const mmSource = effectiveSource === 'auto' ? 'en' : effectiveSource;
+    if (mmSource !== targetLang) {
+      const mmUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
+        masked
+      )}&langpair=${encodeURIComponent(`${mmSource}|${targetLang}`)}`;
+      const mmRes = await fetch(mmUrl, { signal: controller.signal });
+      if (mmRes.ok) {
+        const mmData = await mmRes.json();
+        const mmText = mmData?.responseData?.translatedText;
+        if (mmText && typeof mmText === 'string' && !/MYMEMORY WARNING/i.test(mmText)) {
+          return {
+            translatedText: unlockEntities(mmText.trim(), tokens),
+            translatedRoman: null,
+            provider: 'mymemory-web-translate'
+          };
+        }
       }
     }
     return null;
