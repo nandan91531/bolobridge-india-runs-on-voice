@@ -19,9 +19,13 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
 
-export function createAppServer() {
+export function createExpressApp({ serverless = false, onBroadcast = null } = {}) {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
+
+  const emitBroadcast = (session, payload) => {
+    if (onBroadcast) onBroadcast(session, payload);
+  };
 
   // Ensure default demo room exists immediately
   getOrCreateSession('4021', { riderLang: 'hi', customerLang: 'kn', orderLabel: 'ORD-4021' });
@@ -31,7 +35,8 @@ export function createAppServer() {
       ok: true,
       service: 'BoloBridge Voice Delivery Server',
       languages: LANGUAGES.map((l) => l.code),
-      llmConfigured: Boolean(process.env.GEMINI_API_KEY)
+      llmConfigured: Boolean(process.env.GEMINI_API_KEY),
+      wsSupported: !serverless
     });
   });
 
@@ -59,7 +64,7 @@ export function createAppServer() {
     const session = clearSession(req.params.code) || getOrCreateSession(req.params.code);
     if (req.body?.riderLang) session.riderLang = req.body.riderLang;
     if (req.body?.customerLang) session.customerLang = req.body.customerLang;
-    broadcastSession(session, { type: 'session_state', session: serializeSession(session) });
+    emitBroadcast(session, { type: 'session_state', session: serializeSession(session) });
     res.json(serializeSession(session));
   });
 
@@ -103,12 +108,17 @@ export function createAppServer() {
         rawText = '',
         sourceLang,
         targetLang,
+        riderLang,
+        customerLang,
         confidence = 0.92,
         noiseLevel = 'quiet',
         skipConfirm = false,
         forceConfirm = false,
         shortcutId = null
       } = req.body || {};
+
+      if (riderLang) session.riderLang = riderLang;
+      if (customerLang) session.customerLang = customerLang;
 
       if (!rawText || !String(rawText).trim()) {
         return res.status(400).json({ error: 'rawText is required' });
@@ -141,7 +151,7 @@ export function createAppServer() {
         ...processed
       });
 
-      broadcastSession(session, {
+      emitBroadcast(session, {
         type: 'new_message',
         message,
         context: session.context
@@ -198,14 +208,22 @@ export function createAppServer() {
     }
   });
 
-  // Serve built frontend in production or when dist/ exists
-  if (fs.existsSync(DIST_DIR)) {
+  if (!serverless && fs.existsSync(DIST_DIR)) {
     app.use(express.static(DIST_DIR));
     app.get('*', (req, res, next) => {
       if (req.path.startsWith('/api') || req.path.startsWith('/ws')) return next();
       res.sendFile(path.join(DIST_DIR, 'index.html'));
     });
   }
+
+  return { app };
+}
+
+export function createAppServer() {
+  const { app } = createExpressApp({
+    serverless: false,
+    onBroadcast: (session, payload) => broadcastSession(session, payload)
+  });
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws' });

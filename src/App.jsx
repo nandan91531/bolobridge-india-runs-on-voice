@@ -51,6 +51,7 @@ export default function App() {
   const [highContrast, setHighContrast] = useState(false);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [wsConnected, setWsConnected] = useState(false);
+  const [serverlessMode, setServerlessMode] = useState(false);
   const [pendingConfirm, setPendingConfirm] = useState(null);
   const [speakingMessageId, setSpeakingMessageId] = useState(null);
   const [otherSpeaking, setOtherSpeaking] = useState({ rider: false, customer: false });
@@ -59,6 +60,7 @@ export default function App() {
   const [demoRunning, setDemoRunning] = useState(false);
 
   const wsRef = useRef(null);
+  const bcRef = useRef(null);
   const lastSpokenMsgIdRef = useRef(null);
   const autoSpeakRef = useRef(autoSpeak);
   autoSpeakRef.current = autoSpeak;
@@ -99,12 +101,92 @@ export default function App() {
     };
   }, [showToast]);
 
-  // Connect WebSocket room sync
+  // Connect WebSocket room sync (or serverless BroadcastChannel + HTTP sync on Vercel)
   useEffect(() => {
     let closed = false;
     let reconnectTimer = null;
+    let pollTimer = null;
 
-    const connect = () => {
+    const applyIncomingMessage = (message, context) => {
+      if (!message) return;
+      setSession((prev) => {
+        if (prev.messages.some((m) => m.id === message.id)) return prev;
+        return {
+          ...prev,
+          context: context || prev.context,
+          messages: [...prev.messages, message]
+        };
+      });
+
+      if (autoSpeakRef.current && lastSpokenMsgIdRef.current !== message.id) {
+        lastSpokenMsgIdRef.current = message.id;
+        playMessageAudio(message);
+      }
+    };
+
+    const handleSyncPayload = (data) => {
+      if (data.type === 'session_state' && data.session) {
+        setSession(data.session);
+      } else if (data.type === 'presence') {
+        setSession((prev) => ({ ...prev, connectedCount: data.connectedCount }));
+      } else if (data.type === 'langs_updated') {
+        setSession((prev) => ({
+          ...prev,
+          riderLang: data.riderLang,
+          customerLang: data.customerLang
+        }));
+      } else if (data.type === 'speaking_status') {
+        setOtherSpeaking((prev) => ({
+          ...prev,
+          [data.role]: Boolean(data.isSpeaking)
+        }));
+      } else if (data.type === 'new_message' && data.message) {
+        applyIncomingMessage(data.message, data.context);
+      }
+    };
+
+    // Setup BroadcastChannel for instant multi-tab sync (works everywhere including Vercel)
+    if (typeof BroadcastChannel !== 'undefined') {
+      const bc = new BroadcastChannel(`bolobridge_${roomCode}`);
+      bcRef.current = bc;
+      bc.onmessage = (event) => {
+        if (!closed && event.data) {
+          handleSyncPayload(event.data);
+        }
+      };
+    }
+
+    const startServerlessSync = async () => {
+      setServerlessMode(true);
+      try {
+        const res = await fetch(`/api/sessions/${encodeURIComponent(roomCode)}`);
+        if (res.ok && !closed) {
+          const data = await res.json();
+          setSession((prev) =>
+            data.messages?.length > prev.messages.length ? data : prev
+          );
+        }
+      } catch {
+        // ignore
+      }
+
+      pollTimer = setInterval(async () => {
+        if (closed || document.visibilityState !== 'visible') return;
+        try {
+          const res = await fetch(`/api/sessions/${encodeURIComponent(roomCode)}`);
+          if (res.ok && !closed) {
+            const remote = await res.json();
+            if (remote.messages?.length) {
+              remote.messages.forEach((m) => applyIncomingMessage(m, remote.context));
+            }
+          }
+        } catch {
+          // ignore transient poll errors
+        }
+      }, 3000);
+    };
+
+    const connectWs = () => {
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const wsUrl = `${proto}//${window.location.host}/ws?code=${encodeURIComponent(
         roomCode
@@ -114,45 +196,15 @@ export default function App() {
       wsRef.current = ws;
 
       ws.onopen = () => {
-        if (!closed) setWsConnected(true);
+        if (!closed) {
+          setWsConnected(true);
+          setServerlessMode(false);
+        }
       };
 
       ws.onmessage = (event) => {
         try {
-          const data = JSON.parse(event.data);
-          if (data.type === 'session_state' && data.session) {
-            setSession(data.session);
-          } else if (data.type === 'presence') {
-            setSession((prev) => ({ ...prev, connectedCount: data.connectedCount }));
-          } else if (data.type === 'langs_updated') {
-            setSession((prev) => ({
-              ...prev,
-              riderLang: data.riderLang,
-              customerLang: data.customerLang
-            }));
-          } else if (data.type === 'speaking_status') {
-            setOtherSpeaking((prev) => ({
-              ...prev,
-              [data.role]: Boolean(data.isSpeaking)
-            }));
-          } else if (data.type === 'new_message' && data.message) {
-            setSession((prev) => {
-              if (prev.messages.some((m) => m.id === data.message.id)) return prev;
-              return {
-                ...prev,
-                context: data.context || prev.context,
-                messages: [...prev.messages, data.message]
-              };
-            });
-
-            if (
-              autoSpeakRef.current &&
-              lastSpokenMsgIdRef.current !== data.message.id
-            ) {
-              lastSpokenMsgIdRef.current = data.message.id;
-              playMessageAudio(data.message);
-            }
-          }
+          handleSyncPayload(JSON.parse(event.data));
         } catch {
           // Ignore invalid socket payload
         }
@@ -161,16 +213,33 @@ export default function App() {
       ws.onclose = () => {
         if (!closed) {
           setWsConnected(false);
-          reconnectTimer = setTimeout(connect, 2000);
+          reconnectTimer = setTimeout(connectWs, 2500);
         }
       };
     };
 
-    connect();
+    const initTransport = async () => {
+      try {
+        const health = await fetch('/api/health').then((r) => r.json());
+        if (closed) return;
+        if (health.wsSupported === false) {
+          await startServerlessSync();
+        } else {
+          connectWs();
+        }
+      } catch {
+        if (!closed) connectWs();
+      }
+    };
+
+    initTransport();
+
     return () => {
       closed = true;
       if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (pollTimer) clearInterval(pollTimer);
       wsRef.current?.close();
+      bcRef.current?.close();
     };
   }, [roomCode, viewMode, playMessageAudio]);
 
@@ -180,6 +249,12 @@ export default function App() {
       riderLang: nextRiderLang,
       customerLang: nextCustomerLang
     }));
+    const payload = {
+      type: 'langs_updated',
+      riderLang: nextRiderLang,
+      customerLang: nextCustomerLang
+    };
+    bcRef.current?.postMessage(payload);
     if (wsRef.current?.readyState === 1) {
       wsRef.current.send(
         JSON.stringify({
@@ -192,8 +267,10 @@ export default function App() {
   };
 
   const emitSpeakingStatus = (role, isSpeaking) => {
+    const payload = { type: 'speaking_status', role, isSpeaking };
+    bcRef.current?.postMessage(payload);
     if (wsRef.current?.readyState === 1) {
-      wsRef.current.send(JSON.stringify({ type: 'speaking_status', role, isSpeaking }));
+      wsRef.current.send(JSON.stringify(payload));
     }
   };
 
@@ -217,6 +294,8 @@ export default function App() {
           rawText,
           sourceLang,
           targetLang,
+          riderLang: session.riderLang,
+          customerLang: session.customerLang,
           confidence,
           noiseLevel,
           skipConfirm,
@@ -236,10 +315,19 @@ export default function App() {
 
       if (data.committed && data.message) {
         setPendingConfirm(null);
-        // Ensure local state updates even if WS lags
+        // Ensure local state updates even if WS lags or on serverless
         setSession((prev) => {
           if (prev.messages.some((m) => m.id === data.message.id)) return prev;
-          return data.session || { ...prev, messages: [...prev.messages, data.message] };
+          return {
+            ...prev,
+            context: data.session?.context || prev.context,
+            messages: [...prev.messages, data.message]
+          };
+        });
+        bcRef.current?.postMessage({
+          type: 'new_message',
+          message: data.message,
+          context: data.session?.context
         });
         if (autoSpeakRef.current && lastSpokenMsgIdRef.current !== data.message.id) {
           lastSpokenMsgIdRef.current = data.message.id;
@@ -285,7 +373,7 @@ export default function App() {
   const handleResetSession = async () => {
     stopSpeaking();
     setPendingConfirm(null);
-    await fetch(`/api/sessions/${encodeURIComponent(roomCode)}/reset`, {
+    const res = await fetch(`/api/sessions/${encodeURIComponent(roomCode)}/reset`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -293,6 +381,11 @@ export default function App() {
         customerLang: session.customerLang
       })
     });
+    if (res.ok) {
+      const resetSession = await res.json();
+      setSession(resetSession);
+      bcRef.current?.postMessage({ type: 'session_state', session: resetSession });
+    }
     showToast('Handoff complete — conversation cleared for privacy.');
   };
 
@@ -459,10 +552,10 @@ export default function App() {
       {/* Main Content */}
       <main className="mx-auto max-w-6xl px-3 sm:px-4 py-4 space-y-4">
         {/* Connectivity & Toast Alert */}
-        {(!isOnline || !wsConnected || toast) && (
+        {(!isOnline || (!wsConnected && !serverlessMode) || toast) && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/90 px-3.5 py-2 text-xs">
             <div className="flex items-center gap-2">
-              {isOnline && wsConnected ? (
+              {isOnline && (wsConnected || serverlessMode) ? (
                 <Wifi className="h-4 w-4 text-emerald-400" />
               ) : (
                 <WifiOff className="h-4 w-4 text-amber-400" />
