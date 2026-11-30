@@ -209,19 +209,64 @@ const DELIVERY_INTENTS = [
   }
 ];
 
+const LOCALIZED_ENTITY_WORDS = {
+  en: { main: 'Main', back: 'Back', gate: 'Gate', flat: 'Flat', block: 'Block', tower: 'Tower' },
+  hi: { main: 'मेन', back: 'बैक', gate: 'गेट', flat: 'फ्लैट', block: 'ब्लॉक', tower: 'टावर' },
+  kn: { main: 'ಮುಖ್ಯ', back: 'ಬ್ಯಾಕ್', gate: 'ಗೇಟ್', flat: 'ಫ್ಲಾಟ್', block: 'ಬ್ಲಾಕ್', tower: 'ಟವರ್' },
+  ta: { main: 'மெயின்', back: 'பேக்', gate: 'கேட்', flat: 'ஃபிளாட்', block: 'பிளாக்', tower: 'டவர்' },
+  te: { main: 'మెయిన్', back: 'బ్యాక్', gate: 'గేట్', flat: 'ఫ్లాట్', block: 'బ్లాక్', tower: 'టవర్' },
+  ml: { main: 'മെയിൻ', back: 'ബാക്ക്', gate: 'ഗേറ്റ്', flat: 'ഫ്ലാറ്റ്', block: 'ബ്ലോക്ക്', tower: 'ടവർ' }
+};
+
+function localizeEntityForTarget(val, targetLang) {
+  const dict = LOCALIZED_ENTITY_WORDS[targetLang] || LOCALIZED_ENTITY_WORDS.en;
+  // Normalize known Indic/English entity keywords into targetLang so two scripts never mix
+  let out = val
+    .replace(/(?:ಮುಖ್ಯ|ಮೇನ್|मुख्य|मेन|மெயின்|మెయిన్|മെയിൻ|\bmain\b)/gi, dict.main)
+    .replace(/(?:ಬ್ಯಾಕ್|पीछे|बैक|பேக்|బ్యాక్|ബാക്ക്|\bback\b)/gi, dict.back)
+    .replace(/(?:ಗೇಟ್|गेट|கேட்|గేట్|ഗേറ്റ്|\bgate\b)/gi, dict.gate)
+    .replace(/(?:ಫ್ಲಾಟ್|फ्लैट|ஃபிளாட்|ఫ్లాట్|ഫ്ലാറ്റ്|\bflat\b)/gi, dict.flat)
+    .replace(/(?:ಬ್ಲಾಕ್|ब्लॉक|பிளாக்|బ్లాక్|ബ്ലോക്ക്|\bblock\b)/gi, dict.block)
+    .replace(/(?:ಟವರ್|टावर|டவர்|టవర్|ടവർ|\btower\b)/gi, dict.tower)
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // If any foreign Indic script character still remains when target is another language, drop non-target Indic chars
+  if (targetLang !== 'en') {
+    const targetRe = TARGET_SCRIPT_REGEX[targetLang];
+    const hasForeignIndic = Object.entries(TARGET_SCRIPT_REGEX).some(
+      ([code, re]) => code !== targetLang && re.test(out)
+    );
+    if (hasForeignIndic) {
+      const codeOnly = out.match(/[A-Za-z0-9-]+/g)?.join(' ').trim();
+      return codeOnly || '';
+    }
+    if (targetRe && !targetRe.test(out) && /[^\u0000-\u007F]/.test(out)) {
+      return '';
+    }
+  }
+  return out;
+}
+
 function appendEntitySummary(baseText, entities, targetLang) {
   const details = [];
-  for (const g of entities.gates) {
-    if (!baseText.toLowerCase().includes(g.toLowerCase())) details.push(g);
-  }
-  for (const t of entities.towers) {
-    if (!baseText.toLowerCase().includes(t.toLowerCase())) details.push(t);
-  }
-  for (const f of entities.flats) {
-    if (!baseText.toLowerCase().includes(f.toLowerCase())) details.push(f);
-  }
-  for (const o of entities.otps) {
-    if (!baseText.toLowerCase().includes(o.replace('OTP ', ''))) details.push(o);
+  const candidates = [
+    ...entities.gates,
+    ...entities.towers,
+    ...entities.flats,
+    ...entities.otps
+  ];
+
+  for (const rawItem of candidates) {
+    const localized = localizeEntityForTarget(rawItem, targetLang);
+    if (!localized) continue;
+    const digits = localized.match(/\d{2,6}/)?.[0];
+    const alreadyInText =
+      baseText.toLowerCase().includes(localized.toLowerCase()) ||
+      (digits && baseText.includes(digits));
+    if (!alreadyInText && !details.includes(localized)) {
+      details.push(localized);
+    }
   }
 
   if (details.length === 0) return baseText;
@@ -238,7 +283,9 @@ function appendEntitySummary(baseText, entities, targetLang) {
 }
 
 /**
- * Lock critical entities so web translation never corrupts Gate/Flat/OTP codes.
+ * Lock ONLY ASCII alphanumeric codes/numbers (e.g. "OTP 4829", "Gate 2", "304")
+ * so non-ASCII regional words (e.g. "ಬ್ಯಾಕ್ ಗೇಟ್", "ಫ್ಲಾಟ್") are translated cleanly
+ * instead of leaking source script into the target sentence.
  */
 function lockEntities(text, entities) {
   const tokens = [];
@@ -252,6 +299,11 @@ function lockEntities(text, entities) {
   ];
 
   allVals.forEach((val, idx) => {
+    // Only lock pure-ASCII entities (e.g. "Gate 2", "Tower B", "OTP 4829");
+    // for Indic-script entities like "ಬ್ಯಾಕ್ ಗೇಟ್" or "ಫ್ಲಾಟ್ 304", let translator convert the word!
+    if (!/^[\u0000-\u007F]+$/.test(val)) {
+      return;
+    }
     const token = `XENT${idx}X`;
     const escaped = val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const re = new RegExp(escaped, 'gi');
@@ -374,11 +426,19 @@ async function translateWithWeb({ text, sourceLang, targetLang, entities }) {
     );
     if (c5Res.ok) {
       const c5Data = await c5Res.json();
-      const rawItem = Array.isArray(c5Data) ? c5Data[0] : null;
-      const c5Text = typeof rawItem === 'string' ? rawItem : Array.isArray(rawItem) ? rawItem[0] : null;
+      const c5Text = Array.isArray(c5Data)
+        ? c5Data
+            .map((item) => (typeof item === 'string' ? item : Array.isArray(item) ? item[0] : ''))
+            .filter(Boolean)
+            .join(' ')
+        : null;
       if (typeof c5Text === 'string' && c5Text.trim()) {
         const unlocked = unlockEntities(c5Text.trim(), tokens);
-        if (targetLang === 'en' || TARGET_SCRIPT_REGEX[targetLang]?.test(unlocked)) {
+        const hasSourceLeak =
+          sourceLang !== targetLang &&
+          sourceLang !== 'en' &&
+          TARGET_SCRIPT_REGEX[sourceLang]?.test(unlocked);
+        if (!hasSourceLeak && (targetLang === 'en' || TARGET_SCRIPT_REGEX[targetLang]?.test(unlocked))) {
           return {
             translatedText: unlocked,
             translatedRoman: null,

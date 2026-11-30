@@ -95,6 +95,18 @@ describe('Offline & Shortcut Translation Pipeline', () => {
     assert.equal(res.matchedShortcutId, 'outside');
     assert.equal(res.translatedText, 'நான் வெளியே வந்திருக்கிறேன்.');
   });
+
+  it('never leaks Kannada script into Hindi output when translating gate and flat phrases', async () => {
+    const res = await processAndTranslate({
+      rawText: 'ಬ್ಯಾಕ್ ಗೇಟ್ ಹತ್ತಿರ ಬನ್ನಿ, ಬ್ಲಾಕ್ ಬಿ ಫ್ಲಾಟ್ 304',
+      sourceLang: 'kn',
+      targetLang: 'hi',
+      confidence: 0.94,
+      skipConfirm: true
+    });
+    assert.equal(/[\u0C80-\u0CFF]/.test(res.translatedText), false, `Found Kannada script in: ${res.translatedText}`);
+    assert.ok(res.translatedText.includes('304'));
+  });
 });
 
 describe('Express + WebSocket Session Bridge API', () => {
