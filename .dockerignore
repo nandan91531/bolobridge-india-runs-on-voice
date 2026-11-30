@@ -1,0 +1,8 @@
+node_modules
+dist
+.git
+.vercel
+*.log
+*.pdf
+.env
+.env.*

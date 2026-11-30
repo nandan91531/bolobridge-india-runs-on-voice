@@ -29,6 +29,19 @@ Adding another Indian language (e.g., Marathi, Bengali, Gujarati, Odia, Punjabi)
 - **Privacy by Design**: Ephemeral room codes (`ORD-4021`) and masked IDs (`Partner #R21 ↔ Customer #C40`) — no phone numbers are stored or displayed.
 - **Graceful Fallbacks**: Keyboard/text fallback when mic permission is denied or unsupported, plus offline banner and audio playback fallback.
 
+## Running with Docker (One Command)
+
+No `.env` file or secret API keys are required — BoloBridge starts out-of-the-box with its built-in translation and offline Indian delivery NLU pipeline.
+
+```bash
+docker compose up --build
+```
+
+Then open **http://localhost:3000** in Chrome or Edge.
+
+- Copy `.env.example` to `.env` only if you want to set optional keys such as `GEMINI_API_KEY`.
+- **Live Hosted Demo:** https://bolobridge-india-runs-on-voice.vercel.app
+
 ## Running Locally
 
 ```bash
