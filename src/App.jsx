@@ -444,14 +444,37 @@ export default function App() {
     showToast('Handoff complete — conversation cleared for privacy.');
   };
 
+  const switchViewMode = (nextMode) => {
+    setViewMode(nextMode);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('room', roomCode);
+      if (nextMode === 'bridge') {
+        url.searchParams.delete('role');
+      } else {
+        url.searchParams.set('role', nextMode);
+      }
+      window.history.replaceState(null, '', url.toString());
+    } catch {
+      // ignore history errors
+    }
+  };
+
   const handleCopyPartnerLink = async () => {
-    const targetRole = viewMode === 'rider' ? 'customer' : 'customer';
+    const targetRole = viewMode === 'customer' ? 'rider' : 'customer';
+    if (viewMode === 'bridge') {
+      switchViewMode('rider');
+    }
     const url = `${window.location.origin}/?room=${encodeURIComponent(roomCode)}&role=${targetRole}`;
     try {
       await navigator.clipboard.writeText(url);
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 2500);
-      showToast('Masked Customer invite link copied! Open in another tab or phone.');
+      showToast(
+        viewMode === 'bridge'
+          ? `Switched this tab to Rider-only & copied Customer link! Open it in another tab or phone.`
+          : `Masked ${targetRole === 'customer' ? 'Customer' : 'Rider'} link copied! Open in another tab or phone.`
+      );
     } catch {
       showToast(`Share URL: ${url}`);
     }
@@ -528,7 +551,7 @@ export default function App() {
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <div className="inline-flex rounded-xl border border-slate-800 bg-slate-900 p-0.5 text-xs">
               <button
-                onClick={() => setViewMode('bridge')}
+                onClick={() => switchViewMode('bridge')}
                 className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-semibold transition ${
                   viewMode === 'bridge' ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-white'
                 }`}
@@ -537,7 +560,7 @@ export default function App() {
                 <span className="hidden sm:inline">Split Bridge</span>
               </button>
               <button
-                onClick={() => setViewMode('rider')}
+                onClick={() => switchViewMode('rider')}
                 className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-semibold transition ${
                   viewMode === 'rider' ? 'bg-orange-600 text-white' : 'text-slate-400 hover:text-white'
                 }`}
@@ -546,7 +569,7 @@ export default function App() {
                 <span>Rider</span>
               </button>
               <button
-                onClick={() => setViewMode('customer')}
+                onClick={() => switchViewMode('customer')}
                 className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-semibold transition ${
                   viewMode === 'customer' ? 'bg-cyan-600 text-white' : 'text-slate-400 hover:text-white'
                 }`}
@@ -737,12 +760,16 @@ export default function App() {
 
         {/* Live Translated Conversation Transcript */}
         <section className="space-y-2">
-          <div className="flex items-center justify-between px-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
             <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
               Live Translated Conversation ({session.messages.length})
             </h2>
-            <span className="text-[11px] text-slate-500">
-              Original + Translation + Romanized Pronunciation
+            <span className="text-[11px] text-emerald-400/90 font-medium">
+              {viewMode === 'rider'
+                ? '🔊 Auto-speaks Customer replies only (your speech goes to Customer)'
+                : viewMode === 'customer'
+                  ? '🔊 Auto-speaks Delivery Partner messages only (your speech goes to Partner)'
+                  : '🔊 1-Device Split Demo: Auto-speaks both sides'}
             </span>
           </div>
           <ConversationFeed

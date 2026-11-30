@@ -44,6 +44,7 @@ export default function ConversationFeed({
 
         const alignRight =
           viewerRole === 'bridge' ? !isRider : viewerRole === msg.role;
+        const isOutgoingSelf = viewerRole !== 'bridge' && viewerRole === msg.role;
 
         return (
           <div
@@ -93,22 +94,38 @@ export default function ConversationFeed({
                 </button>
               </div>
 
-              {/* Primary Translated Text (large & clear for listener) */}
+              {/* Primary Text: Incoming shows translated message; Outgoing shows what you spoke */}
               <div className="text-base sm:text-lg font-bold text-white leading-snug">
-                {msg.translatedText}
+                {isOutgoingSelf ? (msg.cleanedText || msg.rawText) : msg.translatedText}
               </div>
 
-              {/* Romanized Pronunciation (so anyone can read/verify across Indian scripts) */}
-              {msg.translatedRoman && msg.translatedRoman !== msg.translatedText && (
+              {/* Romanized Pronunciation */}
+              {!isOutgoingSelf && msg.translatedRoman && msg.translatedRoman !== msg.translatedText && (
                 <div className="mt-1 text-xs text-emerald-300/90 font-medium">
                   Pronunciation: <span className="italic">{msg.translatedRoman}</span>
                 </div>
               )}
 
-              {/* Original Spoken Text for Verification */}
+              {/* Secondary Verification Line */}
               <div className="mt-2.5 rounded-xl bg-slate-950/70 border border-slate-800/90 px-3 py-2 text-xs text-slate-300">
-                <span className="text-slate-500 font-medium">Heard ({src.name}): </span>
-                <span>{msg.cleanedText || msg.rawText}</span>
+                {isOutgoingSelf ? (
+                  <>
+                    <span className="text-emerald-400 font-medium">
+                      Sent in {tgt.name}:{' '}
+                    </span>
+                    <span>{msg.translatedText}</span>
+                    {msg.translatedRoman && msg.translatedRoman !== msg.translatedText && (
+                      <span className="block text-[11px] text-slate-400 italic mt-0.5">
+                        ({msg.translatedRoman})
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <span className="text-slate-500 font-medium">Heard ({src.name}): </span>
+                    <span>{msg.cleanedText || msg.rawText}</span>
+                  </>
+                )}
               </div>
 
               {/* Extracted Critical Entities + Clarity Metadata */}
