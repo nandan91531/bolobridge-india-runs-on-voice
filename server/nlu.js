@@ -83,15 +83,15 @@ export function extractEntities(text = '') {
     }
   };
 
-  // Gates (English, Hinglish, and regional scripts)
+  // Gates (English, Hinglish, and regional scripts) — require a modifier or gate number/letter
   const gatePatterns = [
-    /\b(?:main|back|front|side|north|south|east|west|service|entry|exit|mukhya|piche|wrong|galat)\s+gate\b/gi,
-    /\bgate\s*(?:no\.?|number|#)?\s*[a-z0-9]{1,4}\b/gi,
-    /(?:मुख्य|मेन|बैक|पीछे|गलत)?\s*गेट\s*(?:नंबर)?\s*[0-9a-zA-Z]{0,4}/g,
-    /(?:ಮುಖ್ಯ|ಮೇನ್|ಬ್ಯಾಕ್|ತಪ್ಪು)?\s*ಗೇಟ್\s*[0-9a-zA-Z]{0,4}/g,
-    /(?:மெயின்|பேக்)?\s*கேட்\s*[0-9a-zA-Z]{0,4}/g,
-    /(?:మెయిన్|బ్యాక్)?\s*గేట్\s*[0-9a-zA-Z]{0,4}/g,
-    /(?:മെയിൻ|ബാക്ക്)?\s*ഗേറ്റ്\s*[0-9a-zA-Z]{0,4}/g
+    /\b(?:main|back|front|side|north|south|east|west|service|entry|exit|mukhya|piche|wrong|galat)\s+gate(?:\s*(?:no\.?|number|#)?\s*(?:\d{1,3}[a-z]?|[A-Z]))?\b/gi,
+    /\bgate\s*(?:no\.?|number|#)?\s*(?:\d{1,3}[a-z]?|[A-Z])\b/gi,
+    /(?:मुख्य|मेन|बैक|पीछे|गलत)\s*गेट(?:\s*(?:नंबर)?\s*[0-9a-zA-Z]{1,4})?|गेट\s*(?:नंबर)?\s*[0-9]{1,3}[a-zA-Z]?/g,
+    /(?:ಮುಖ್ಯ|ಮೇನ್|ಬ್ಯಾಕ್|ತಪ್ಪು)\s*ಗೇಟ್(?:\s*[0-9a-zA-Z]{1,4})?|ಗೇಟ್\s*[0-9]{1,3}[a-zA-Z]?/g,
+    /(?:மெயின்|பேக்)\s*கேட்(?:\s*[0-9a-zA-Z]{1,4})?|கேட்\s*[0-9]{1,3}[a-zA-Z]?/g,
+    /(?:మెయిన్|బ్యాక్)\s*గేట్(?:\s*[0-9a-zA-Z]{1,4})?|గేట్\s*[0-9]{1,3}[a-zA-Z]?/g,
+    /(?:മെയിൻ|ബാക്ക്)\s*ഗേറ്റ്(?:\s*[0-9a-zA-Z]{1,4})?|ഗേറ്റ്\s*[0-9]{1,3}[a-zA-Z]?/g
   ];
 
   for (const re of gatePatterns) {
